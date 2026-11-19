@@ -17,6 +17,7 @@
 | 补丁 | 目标文件 | 作用 |
 |------|---------|------|
 | `0001-disable-tiniusb-release-gpio19-20.patch` | `components/mr9you__micropython-helper/mpy_startup.c` | 注释掉 `usb_init()`，把 GPIO19/20 让给语音模块的 UART2 |
+| `0002-scheduler-main-thread-only.patch` | `components/mr9you__micropython-helper/micropython/py/scheduler.c` | `micropython.schedule()` 回调只在主 MicroPython 线程执行，避免 voice 解析线程抢走用户回调 |
 
 丢掉 0001 的后果：`usb_init()` 恢复 → USB-OTG PHY 接管 GPIO19/20 → **CI-33T 语音模块的
 UART2 TX 发不出波形**，`machine.Pin(19)` 驱动无效。现象在硬件层，很难反查到"少了个补丁"。

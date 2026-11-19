@@ -51,6 +51,18 @@ for p in "$PROJECT_DIR"/patches/*.patch; do
 done
 echo ""
 
+# ---- frozen/*.py 改动后强制重生成 frozen_content.c ----
+# 上游 MicroPython 的 frozen 构建规则只把 manifest.py 当依赖; 改 frozen/*.py
+# 不会自动触发 makemanifest.py, 会静默烧进旧字节码. 这里按 mtime 检测并删掉
+# 旧产物, 让 ninja 重新生成.
+if [ -f "$PROJECT_DIR/build/frozen_content.c" ]; then
+  if find "$PROJECT_DIR/frozen" -name '*.py' -newer "$PROJECT_DIR/build/frozen_content.c" | grep -q .; then
+    rm -f "$PROJECT_DIR/build/frozen_content.c"
+    echo "已删除过期的 build/frozen_content.c (frozen/*.py 有更新)"
+  fi
+fi
+echo ""
+
 # MSYS_NO_PATHCONV=1 阻止 Git Bash 把 /d/xxx 转成 C:/Program Files/Git/xxx
 MSYS_NO_PATHCONV=1 docker run --rm \
   -v "${PROJECT_DIR}:/workspace" \

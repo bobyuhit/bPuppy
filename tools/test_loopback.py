@@ -84,6 +84,9 @@ def angle_now():
 
 s.write(b'\r\n')
 wait_prompt(2)
+# 新固件默认关闭高频 VOICE RX/ANGLE 日志; 本测试依赖这些日志
+s.write(b'voice.DEBUG = True\r\n')
+wait_prompt(2)
 
 # ============================================================
 # A. 上行帧回显 (TX 通路) —— 注意: 上行帧**不应**再派发任何命令

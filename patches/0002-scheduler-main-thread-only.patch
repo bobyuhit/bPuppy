@@ -1,0 +1,17 @@
+--- a/components/mr9you__micropython-helper/micropython/py/scheduler.c
++++ b/components/mr9you__micropython-helper/micropython/py/scheduler.c
+@@ -74,6 +74,14 @@
+ }
+ 
+ static inline void mp_sched_run_pending(void) {
++    // bPuppy: 调度回调只在主 MicroPython 线程执行。
++    // 调度队列是 VM 全局的; 不加守卫时, voice 线程的 sleep_ms/VM 分支会
++    // 先把 micropython.schedule() 的回调执行掉, 用户回调仍会占用 voice 5KB 栈。
++    #if MICROPY_PY_THREAD
++    if (!mp_thread_is_main_thread()) {
++        return;
++    }
++    #endif
+     mp_uint_t atomic_state = MICROPY_BEGIN_ATOMIC_SECTION();
+     if (MP_STATE_VM(sched_state) != MP_SCHED_PENDING) {
+         // Something else (e.g. hard IRQ) locked the scheduler while we

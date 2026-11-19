@@ -197,7 +197,13 @@ voice.on_cmd(0x30, lambda: print("stop received"))   # Register a callback fired
 voice.stop()            # Stop the background polling; restart with voice.start()
 ```
 
-**Its behavior: events only, no actions** — on receiving a voice command the firmware **only prints a log + fires event callbacks** (KittenBlock event blocks); all actions are programmed by the user in KittenBlock.
+**Its behavior: events only, no actions** — on receiving a voice command the firmware **only records the event + fires callbacks on the main VM thread** (KittenBlock event blocks); all actions are programmed by the user in KittenBlock.
+
+> **Latest-value semantics**: commands and angles each keep only the latest value; there is no queue.
+> - Commands: a new command overwrites the old one; rapid consecutive commands execute only the last one, and an unexecuted old command is discarded.
+> - Angles: `SoundAngle` updates every frame; `voiceWhenSoundDir` runs only for the latest angle. Poll `voice.SoundAngle` for continuous tracking.
+> - Callbacks run on the main VM thread; a callback that has already started is not interrupted; the latest command runs after it returns.
+> - High-rate `VOICE RX` / `VOICE ANGLE` logs are off by default; set `voice.DEBUG = True` when debugging.
 
 > ⭐ **The only exception: `0x3F` announce voltage** — on receiving it the firmware **automatically** sends
 > an "announce number" frame to the CI-33T with the battery percentage (`AA 55 72 <pct> 55 AA`, pct from `voltage.read_pct()`).
@@ -235,9 +241,10 @@ The CMD byte of a command frame (`0x30`–`0x3F`; `0x3D`/`0x3E` unused for now):
 | `0x36` | Slow down | `0x3E` | (unused) |
 | `0x37` | Nod | `0x3F` | Announce voltage ★firmware built-in action |
 
-`voice.py` prints `VOICE RX: <hex>` as soon as bytes arrive, then splits by frame structure (`voice._parse`):
-command frames dispatch events, angle frames are stored into `voice.SoundAngle`. **If fewer than 4 bytes have arrived it keeps them for the next round**,
-so frames split apart or stuck together by the serial stream don't affect parsing.
+`voice.py` splits incoming bytes by frame structure (`voice._parse`): command frames write the latest command slot,
+angle frames update `voice.SoundAngle` and write the latest angle slot; user callbacks run on the main VM thread.
+**If fewer than 4 bytes have arrived it keeps them for the next round**, so frames split apart or stuck together by the serial stream don't affect parsing.
+`VOICE RX: <hex>` is off by default; set `voice.DEBUG = True` to see it.
 
 > The criterion is the non-overlapping first-byte ranges — no reliance on timing, length, or delays.
 

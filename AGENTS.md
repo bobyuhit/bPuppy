@@ -130,7 +130,7 @@ Ready.
 
 | 改了什么 | 怎么构建 |
 |---------|---------|
-| `frozen/*.py` | `bash build.sh` → 只烧 app 分区 |
+| `frozen/*.py` | `bash build.sh` → 只烧 app 分区（`build.sh` 会在 `frozen/*.py` 比 `build/frozen_content.c` 新时自动删旧产物、强制重生成） |
 | `drivers/*.c/.cpp` | `bash build.sh` → 只烧 app 分区 |
 | `partitions.csv` | `bash build.sh` → **全烧**（增量即会重生成分区表, **不需** `rm -rf build`） |
 | `CMakeLists.txt` / `sdkconfig.*` | `rm -rf build && bash build.sh` → **全烧** |
@@ -245,7 +245,6 @@ FreeRTOS:          ESP-IDF v5.1.2
 | `frozen/camera_serial.py` | 串口拍照回传 — 通过 REPL 触发拍照，base64 回传 PC |
 | `frozen/heading_anchor.py` | **航向锁定 step1** — IMU 航向的 err 源。对外 `on(偏移度)` / `off()` / `read()` / `set(**cfg)`，`anc.cfg` 看参数。**自己 import step2 并把闭环接到后台线程**（用户看不见 `heading_follow`）。KittenBlock 的「航向锁定 偏转 / 解除航向锁定」两个积木靠它 |
 | `frozen/heading_follow.py` | **航向锁定 step2** — 闭环执行体 `err_fn → set_turn`。`run`(阻塞) / `start`(后台线程) / `stop` / `running` / `g_c`。**不 import 任何 err 源**，所以视觉 / 声源都能喂进来。`TURN_SIGN` 在这里（模块常量：REPL 里 `flw.TURN_SIGN = ±1` 可运行时改、不落盘；改文件要重传/重编译） |
-| `mpy_modules/fall_guard.py` | **跌倒保护（VFS 模块，不冻结）** — import 即自动启动；C 层 50Hz 检测（倾角 >60° 或角速度 >400°/s 连续 3 帧）+ 锁存关 PWM；`on/off` 开关自动检测，`release/recover` 手动松开/恢复，语音角度也可恢复；恢复姿势 `poses.CROUCH`。只在运动/站立检测 |
 | `drivers/camera_driver.c` | OV2640 DVP 驱动 + MicroPython 绑定 (`bpuppy_camera`) |
 | `tools/capture.py` | PC 端拍照工具 — 通过串口命令拍照并自动保存/预览 |
 | `gait_sim/gait_sim.py` | PC 端步态仿真 — CSV/PNG/GIF |
@@ -444,11 +443,10 @@ duty 到 0.40, 抬脚压低换更小的上下起伏。**抬脚 5mm ⇒ 摆动腿
 7. `poses.stand()` — POSE_STAND 站姿待命 (Python IK, 固定高度)
 8. `import voltage` — 电池电压检测 + WS2812 指示灯 (import 即启动)
 9. `import voice` — 语音模块 (UART2/9600, import 即启动) + `set_main_globals(globals())`
-10. `import fall_guard; fall_guard.start()` — 启动 C 层跌倒检测 (上电时不释放舵机; 站姿稳定后才武装)
-11. 开关文件存在 → 执行 (见下)
+10. 开关文件存在 → 执行 (见下)
     - `/camera_on.py` — 上电自动开"网页+摄像头" (**后台线程**, 起服务器慢, 不能拖住开机)
     - `/pwm_ext_on.py` — 上电自动启扩展舵机 (**同步**, 必须早于 `/main.py`)
-12. `/main.py` 存在 → 后台线程执行 (KittenBlock 下载的用户程序)
+11. `/main.py` 存在 → 后台线程执行 (KittenBlock 下载的用户程序)
 
 > **开关文件分两类跑**：`/pwm_ext_on.py` 必须**同步**，因为它要在用户程序之前把管脚抢好。
 > `_thread.start_new_thread` 立即返回，后台线程和 `/main.py` 是**并发**的 —— 用户程序若在
@@ -482,49 +480,6 @@ duty 到 0.40, 抬脚压低换更小的上下起伏。**抬脚 5mm ⇒ 摆动腿
 > ⚠ **指令发送不全的修复**（2026-08 实测确认）：KittenBlock 的 JS 库自身按 20 字节硬编码分包 + 设备侧逐字符 echo 通知洪峰饿死 NimBLE mbuf 池，导致长命令第二包被丢。修复为 `ble_stream.c` **echo 批量打包**（攒一行/超时 30ms 发一个通知）。详见 [硬件连接.md 蓝牙节](PCB/硬件连接.md)。
 
 > ⚠ **"指令发送不全"还有第二个独立真因**：网页版在线执行按 20 字符分片、每片等回显，积木 `pycode` 含**内部换行**时会中途 Ctrl-C 中止整条命令（与 echo 洪峰无关）—— 规则与排查判据见 易错点 15。
-
----
-
-## 跌倒保护 (fall_guard)
-
-**文件位置**：`mpy_modules/fall_guard.py` → 上传到板子根目录 `/fall_guard.py`，**不冻结**。
-`frozen/main.py` 在 `poses.stand()` + `voice` 之后 `import fall_guard`；模块 import 时自动 `start()`。
-VFS 文件不存在时固件只打 warning，不启动保护。
-
-**上电不释放**：C 层检测器默认关闭，`start()`/`on()` 才打开，并在倾角 <15°/角速度 <50°/s
-连续 0.5s 后武装。上电/复位过程不会关舵机。
-
-**检测在 C 层**（`motion_task.cpp` 的 50Hz 循环，不是 Python 线程）：
-- 范围：`MODE_MOTION`（walk/trot/go/stop）或 `poses.stand()` 置的站立标志；
-  crouch/sit/play/wave/自定义舵机编辑不检测。
-- 触发：`max(|roll|,|pitch|) > 60°` **或** `|gyro| > 400°/s`，连续 3 帧（约 60ms）。
-- 动作：`motion_safety_release()` → 锁存 + 停运动 + `servo_emergency_stop()` 关 8 路主舵机
-  + `pwm_ext_stop_all()` 释放所有已启用的 PWM_EXT1/2/3 扩展舵机；锁存期间
-  `set_gait` / `servo_set_angle` / `group_commit` / 标定写入全部拒绝。Python 侧听到锁存后嘤嘤，
-  并再按 `pwm_ext.is_on()` 兜底释放一次扩展舵机。恢复时 `pwm_ext_rearm_all()` 按释放前保存的
-  GPIO + 最后脉宽重新上力扩展舵机；主舵机仍只回到 CROUCH。
-
-**恢复**：只靠声源角度帧（`voice.CMD_SOUND_DIR`），不再有 5 秒自动恢复。
-锁存期间收到角度帧、且机身 `max(|roll|,|pitch|) < 15°`、角速度 <30°/s 连续约 0.3s
-→ `bpuppy_motion.safety_rearm(poses.CROUCH)` 直接重新上力到 crouch（不读“实际舵机角”，
-模拟舵机没有反馈），然后 `poses.crouch()` 同步姿态状态。不会自动站起。
-
-REPL：
-
-```python
-import fall_guard
-fall_guard.on()           # 打开自动检测 (import 时已自动执行)
-fall_guard.off()          # 只关自动检测; 手动/语音恢复仍可用
-fall_guard.release()      # 手动进入保护: 锁存 + 松开舵机
-fall_guard.recover()      # 手动从卧姿恢复 (要求机身放平)
-fall_guard.rearm()        # recover() 别名
-fall_guard.latched()      # 是否锁存
-fall_guard.is_enabled()   # 自动检测是否打开
-fall_guard.set(angle=60, rate=400, frames=3, level_angle=15, level_ms=300)
-```
-
-`release()` / `recover()` 不要求自动检测已打开；`off()` 不注销语音回调，所以手动释放后
-仍可用声源角度恢复。恢复只到 `poses.CROUCH`，不会自动站起。
 
 ---
 
@@ -596,15 +551,19 @@ CI-33T 语音模块 ──UART2──▶ frozen/voice.py（纯事件转发，不
 
 `_pump()` 每 20ms：
 1. `_scan_events()` — 扫描主全局 dict，把新出现的 `voiceWhenX` 函数注册为回调（**只注册不调用**）。
-2. `bpuppy_uart.any()` → `read(64)` → `print("VOICE RX: <hex>")` → 追加到帧缓冲 `_buf`。
-3. `_parse()` — **按结构切帧**（2026-09-26 改，原先是逐字节扫 0x30–0x3C）：
+2. `bpuppy_uart.any()` → `read(64)` → 追加到帧缓冲 `_buf`（`VOICE RX` 高频日志默认关闭，`voice.DEBUG=True` 才打印）。
+3. `_parse()` — **按结构切帧**：
    命令帧 `BB CMD PARAM EE` 且 CMD 在 0x30–0x3F 内 → `_dispatch(CMD, PARAM)`；
    角度帧 `<角度> 00 00 00`（首字节 ≤ 0xB4）→ `_dispatch(CMD_SOUND_DIR, 角度)`；
    都不是 → 丢 1 字节重同步。**收不够 4 字节就 `while` 退出、留到下一轮**，所以切分/粘连都无害。
-4. `_dispatch(cmd, param=0)` — 若是 `CMD_SOUND_DIR`，**先写 `SoundAngle = param` 再触发事件**
-   （顺序要紧：用户函数体里读 `voice.SoundAngle` 得读到本次值；没有事件积木时变量也照写）；
-   然后查 `_handlers[cmd]` 逐个调用用户函数（`print("VOICE CMD: 0x%02x -> event")`）。无回调则什么都不做。
-   回调签名保持 `fn()` —— 角度靠变量带出去，不给既有回调加参数。
+4. `_dispatch(cmd, param=0)` — **只写最新值槽，不直接调用户回调**：
+   - 命令帧 → 命令槽 `(cmd, param)`；新命令覆盖旧命令；`0x3F` 的内置电量播报仍立即执行；
+   - 角度帧 → 立即写 `SoundAngle`，同时写角度槽；只保留最新角度。
+5. `micropython.schedule(_drain)` — **主 VM 线程**执行用户回调：
+   - 命令优先；一次 drain 最多执行一个最新命令 + 一个最新角度；
+   - 命令回调期间来了新命令 → 重新调度，角度让路；
+   - 已经开始的回调不中断，返回后执行最新命令；
+   - 回调签名保持 `fn()`，角度靠 `SoundAngle` 带出去。
 
 对外接口：`voice.on_cmd(cmd, fn)` / `off_cmd` / `play('汪汪'|'嘤嘤')` / `say(cat, code)` / `start` / `stop` / 变量 `SoundAngle`。
 
@@ -635,8 +594,9 @@ CI-33T 语音模块 ──UART2──▶ frozen/voice.py（纯事件转发，不
 用户说"前进"
  → CI-33T 识别 → 串口发命令帧 BB 31 00 EE
  → GPIO20 (UART2 RX) → bpuppy_uart 缓冲
- → _pump() 轮询到 → print "VOICE RX: bb3100ee" → 追加到 _buf
- → _parse() 切出命令帧 → _dispatch(0x31, 0x00)
+ → _pump() 轮询到 → 追加到 _buf（DEBUG 时 print "VOICE RX"）
+ → _parse() 切出命令帧 → _dispatch(0x31, 0x00) → 写命令槽
+ → micropython.schedule(_drain) → 主 VM 线程执行
  → print "VOICE CMD: 0x31 -> event"
  → 调用户 def voiceWhenFwd()  ← 已由 _scan_events 注册
  → 函数体（积木翻译的动作）→ bpuppy_motion.set_gait('go') 等
@@ -647,10 +607,11 @@ CI-33T 语音模块 ──UART2──▶ frozen/voice.py（纯事件转发，不
 ```
 拍手（声源在 120° 方向）
  → CI-33T DOA 算法算出角度 → 串口发角度帧 78 00 00 00
- → _pump() → print "VOICE RX: 78000000" → _parse() 切出角度帧
- → _dispatch(CMD_SOUND_DIR, 120)
- → voice.SoundAngle = 120          ← 先写变量（没事件积木也照写）
- → 调用户 def voiceWhenSoundDir()  ← 有就触发
+ → _pump() → _parse() 切出角度帧
+ → _dispatch(CMD_SOUND_DIR, 120) → 立即写 SoundAngle + 角度槽
+ → 主 VM 线程 _drain 取最新角度
+ → voice.SoundAngle = 120          ← 变量始终最新
+ → 调用户 def voiceWhenSoundDir()  ← 有就触发（只保留最新一次）
 ```
 
 #### 2.2 关键机制：函数在哪、怎么被找到
@@ -734,8 +695,8 @@ CI-33T 语音模块 ──UART2──▶ frozen/voice.py（纯事件转发，不
 #### 3.4 调试
 
 - REPL 查注册状态：`voice._handlers`（dict cmd→[fn]）确认 0x31 已挂上用户函数。
-- REPL 模拟触发（不靠真语音）：`voice._dispatch(0x31)` → 应该触发 `voiceWhenFwd`。
-- 真机：说指令看串口 `VOICE RX: <hex>`（确认 CI-33T 发的字节）→ `VOICE CMD: 0x%02x -> event`（确认分发）→ 狗动（确认函数体）。
+- REPL 模拟触发（不靠真语音）：`voice._dispatch(0x31)` → 写最新命令槽并调度；回调在主线程异步执行（必要时 `time.sleep_ms(50)` 后看结果）。
+- 真机：`voice.DEBUG = True` 后看串口 `VOICE RX: <hex>`（确认 CI-33T 发的字节）→ `VOICE CMD: 0x%02x -> event`（确认分发）→ 狗动（确认函数体）。
 
 ### 4. 踩坑清单（一页速查）
 
@@ -1225,7 +1186,6 @@ diff /tmp/sdkconfig.before build/sdkconfig  # 应当只有你改的那几行不�
 | 修改 Python 启动逻辑 | `frozen/main.py` |
 | 修改 BLE 协议 | `drivers/ble_driver.c`（GATT 服务）+ `drivers/ble_stream.c`（dupterm 桥接）。原 `frozen/ble_hiwonder.py` 已删除 |
 | 修改语音事件/命令码映射 | `frozen/voice.py`（固件侧，需重编译烧录）+ `kext-bpuppy/kblock.json5`（扩展侧，重打包 zip） |
-| 修改跌倒保护 | C 检测/锁存：`drivers/motion_task.cpp`、`drivers/servo_driver.c`；恢复/声音角度/REPL：**VFS** `mpy_modules/fall_guard.py`（上传 `/fall_guard.py`，不用重编译）；站立范围：`frozen/poses.py`。阈值可 REPL `fall_guard.set(...)` 运行时改 |
 | 修改 KittenBlock 扩展/积木 | `kext-bpuppy/`（重打包 zip + 推送）。⚠ 积木若引用新模块，`kblock.json5` 的 `libs` 和 `extension.json` 的 `afterConnect` **两处都要加 import**，漏一处在线就是 `NameError` |
 | 修改航向锁定闭环（`anc` / 「航向锁定 偏转」积木） | 改 `frozen/heading_{anchor,follow}.py` → 重编译。**源只有这一份**（`mpy_modules/` 下不要放副本：两份会漂，而且 VFS 优先 —— 传上去的那份会盖住固件版）。⚠⚠ 板子根目录若**残留** `/heading_anchor.py`，照样会盖住固件版、表现为"编了烧了没生效" ⇒ 用 `os.remove` 删掉。⭐ `kp` / 死区 / 周期 / 积分限幅用 `anc.set()` **运行时**改（重起闭环线程、目标不变）；`TURN_SIGN` **不在 `anc.cfg` 里** —— 运行时改是 REPL 里 `import heading_follow as flw; flw.TURN_SIGN = ±1`（不落盘），落盘要改文件 |
 | 修改摄像头参数/格式 | `drivers/camera_driver.c` → `init_adv()` 或 MicroPython `bpuppy_camera.init_adv()` |
@@ -1260,10 +1220,10 @@ idf.py flash monitor       # 烧录并监控
 - [ ] KittenBlock 模式 (`BPUPPY_BLE_KEBLOCK`): 广播 `bPuppy_XXXX`，KittenBlock 蓝牙可连（安卓/iPad Bluefy/PC）
 - [ ] ~~Hiwonder 模式 (`BPUPPY_BLE_HIWONDER`): 广播 `mechdog_XX`，Wonderbot App 可连~~ —— 已废弃：`ble_hiwonder.py` 已删除，切到该模式也没人解析 App 报文
 - [ ] 蓝牙 REPL：`os.dupterm(None)` 返回 BLE 流对象（C 层自动注册）
-- [ ] 语音: 开机日志出现 `voice: CI-33T ready`；说"前进" → 串口 `VOICE RX: bb3100ee` + `VOICE CMD: 0x31 -> event` → 狗走
+- [ ] 语音: 开机日志出现 `voice: CI-33T ready`；`voice.DEBUG = True` 后说"前进" → 串口 `VOICE RX: bb3100ee` + `VOICE CMD: 0x31 -> event` → 狗走
       （⚠ 前提：平台侧 14 条命令词已改成 `BB <CMD> 00 EE`；旧裸 2 字节命令不再被识别，见踩坑 #5）
 - [ ] 语音: 开机日志出现 `voice: event 0x31 -> voiceWhenFwd`（事件函数已注册）
-- [ ] 语音: **声源角度** —— 拍手/说话 → 串口 `VOICE RX: <角度>000000`，REPL 里 `voice.SoundAngle` 变 0–180
+- [ ] 语音: **声源角度** —— `voice.DEBUG = True` 后拍手/说话 → 串口 `VOICE RX: <角度>000000`，REPL 里 `voice.SoundAngle` 变 0–180
       （没收到过是 `-1`）。**关键回归**：角度 48–60 度时**不应**出现 `VOICE CMD: 0x30/0x35/0x3c` 之类误派发
 - [ ] 电量: REPL 里 `voltage.read_pct()` 与手算 `(read_v()-6.6)/0.8*100` 对得上（0–100 整数）；
       `voltage.stop()` 后 `read_pct()` 是 **0**（不是 -1）

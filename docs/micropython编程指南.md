@@ -196,7 +196,13 @@ voice.on_cmd(0x30, lambda: print("收到停止指令"))   # 注册回调: 收到
 voice.stop()            # 停止后台轮询; 重新开: voice.start()
 ```
 
-**它的行为：只转发事件、不做动作** —— 收到语音指令固件**只打印日志 + 触发事件回调**（KittenBlock 事件积木），动作全由用户在 KittenBlock 里编程。
+**它的行为：只转发事件、不做动作** —— 收到语音指令固件**只登记事件 + 在主 VM 线程触发回调**（KittenBlock 事件积木），动作全由用户在 KittenBlock 里编程。
+
+> **最新值语义**：命令和角度各只保留最新值，不做队列。
+> - 命令：新命令覆盖旧命令；连续快速命令只执行最后一条，未执行的旧命令直接作废。
+> - 角度：`SoundAngle` 每帧更新；`voiceWhenSoundDir` 只执行最新一次，持续跟踪请轮询 `voice.SoundAngle`。
+> - 回调在主 VM 线程执行；已经开始的回调不会中断，返回后执行最新命令。
+> - 高频 `VOICE RX` / `VOICE ANGLE` 日志默认关闭，排查时设 `voice.DEBUG = True`。
 
 > ⭐ **唯一例外：`0x3F` 播报电压** —— 收到它时固件**自动**给 CI-33T 发
 > 「播报数字」报电量百分比（`AA 55 72 <pct> 55 AA`，pct 来自 `voltage.read_pct()`）。
@@ -234,9 +240,9 @@ voice.stop()            # 停止后台轮询; 重新开: voice.start()
 | `0x36` | 减速 | `0x3E` | （未用） |
 | `0x37` | 点头 | `0x3F` | 播报电压 ★固件内置动作 |
 
-voice.py 收到即打印 `VOICE RX: <hex>`，然后按帧结构切分（`voice._parse`）：
-命令帧派发事件、角度帧存进 `voice.SoundAngle`。**收不够 4 字节就留着等下一轮**，
-所以帧被串口切分或粘连都不影响解析。
+voice.py 收到后按帧结构切分（`voice._parse`）：命令帧写最新命令槽、角度帧存进
+`voice.SoundAngle` 并写最新角度槽；用户回调由主 VM 线程执行。**收不够 4 字节就留着等下一轮**，
+所以帧被串口切分或粘连都不影响解析。`VOICE RX: <hex>` 默认不打印，设 `voice.DEBUG = True` 查看。
 
 > 判决依据是首字节取值范围不重叠，不靠时序、不靠长度、不靠延时。
 
@@ -358,40 +364,6 @@ for _n, _want in {1: EXT1, 2: EXT2, 3: EXT3}.items():
 - ⚠ 若改启用 **PWM_EXT1(GPIO3)** 或 **PWM_EXT3(GPIO48)**，它们与电池检测同脚，**必须先 `bpuppy_adc.stop()`**，
   否则固件仍在驱动/读同一个脚。代价是电池电压读数和 WS2812 指示灯会停掉，直到 `bpuppy_adc.init()` 恢复。
   **PWM_EXT2(GPIO47) 是空闲脚，不需要这一步**（样例文件用的就是它）
-
-### 2.4 跌倒保护（fall_guard，VFS 模块）
-
-`fall_guard.py` **不在 frozen**，源文件在 `mpy_modules/fall_guard.py`。使用时把它上传到板子根目录
-`/fall_guard.py`；`frozen/main.py` 会在站好、语音就绪后 `import fall_guard`，模块 import 时自动
-`start()`。如果板子上没有这个文件，固件只打 warning，保护不启动。
-
-**上电不释放舵机**：先站好，C 层检测器稳定约 0.5s 后才武装。
-
-```python
-import fall_guard
-fall_guard.on()           # 打开自动检测（import 时已自动执行）
-fall_guard.off()          # 只关自动检测；手动/语音恢复仍可用
-fall_guard.release()      # 手动进入保护：锁存 + 松开主舵机和扩展舵机
-fall_guard.recover()      # 手动从卧姿恢复（要求机身放平）
-fall_guard.rearm()        # recover() 别名
-fall_guard.latched()      # True = 已锁存、舵机失力
-fall_guard.is_enabled()   # 自动检测是否打开
-fall_guard.set(angle=60, rate=400, frames=3,
-               level_angle=15, level_ms=300)
-```
-
-| 项 | 行为 |
-|---|---|
-| 检测范围 | 运动模式（walk/trot/go/stop）或 `poses.stand()` 站姿；crouch/sit/play/wave/自定义舵机编辑不检测 |
-| 自动触发 | `max(|roll|,|pitch|) > 60°` 或 `|gyro| > 400°/s`，连续 3 帧（50Hz，约 60ms） |
-| 释放 | C 层锁存 + 停运动 + 关 8 路主舵机 + 已启用的 PWM_EXT1/2/3 扩展舵机；`set_gait` / 写舵机全部拒绝；嘤嘤 |
-| 手动释放 | `fall_guard.release()`；不要求自动检测已打开 |
-| 恢复 | `fall_guard.recover()`，或锁存期间收到**声源角度帧**且机身放平稳定约 0.3s → 主舵机按 `poses.CROUCH` 重新上力；已启用的扩展舵机按释放前的最后脉宽自动恢复；不会自动站起 |
-| 关闭 | `fall_guard.off()` 只关自动检测；已锁存时手动/语音恢复仍可用 |
-
-> 检测在 C 的 50Hz `motion_task` 里，不受用户 Python 程序拖慢。
-> 恢复姿势直接是 `crouch`，不读取“实际舵机角度”（模拟舵机没有位置反馈）。
-> 文件含中文注释；上传优先用 USB 串口/ViperIDE，蓝牙上传可能丢非 ASCII 字节。
 
 ## 三、视觉
 

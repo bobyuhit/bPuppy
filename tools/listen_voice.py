@@ -25,6 +25,10 @@ while time.time() < end:
     else:
         time.sleep(0.05)
 
+# 新固件默认关闭高频 VOICE RX/ANGLE 日志; 监听时打开
+s.write(b'voice.DEBUG = True\r\n')
+time.sleep(0.3)
+
 print(f"== 监听开始 ({SECONDS}s). 请对 CI-33T 麦克风说话 ==")
 print("== 预期看到 VOICE RX: <hex> (下行帧) 与 VOICE CMD: 0x.. (触发的命令) ==")
 print("==" + "=" * 50)

@@ -997,7 +997,7 @@ _ok = _ok or voice.say(*voice.SND_YING) or False   # 失败嘤嘤叫 (顶格单�
 - hat 积木 `pycode` 只有 `['def voiceWhen[VOICE]()']`（VOICE 是 `type:'value'`+`voiceMenu` 下拉参数），**不写注册行**。下拉值 `Fwd` 裸代入 → `def voiceWhenFwd():`；**必须 `type:'value'` 不能 `type:'string'`**——string 会被 KittenBlock 自动加引号 → `def voiceWhen'Fwd'():` 语法错误（`replaceArgs` 加引号只发生在 `type === STRING`）。
 - voice.py 后台线程 `_scan_events()` 扫**主脚本全局 dict**（frozen main.py `exec(_user_code)` / REPL 的作用域），按 `_EVT_FUNCS` 表（`voiceWhenX` → 命令码）把函数**直接注册**为回调，**不调用** → 用户体不在开机时误执行。
 - ⚠ **全局 dict 来源**（实测 2026-08-19）：本固件 MicroPython **`sys.modules['__main__']` 为 `None`**，不能用它找函数。必须在 `frozen/main.py` 与 KittenBlock afterConnect / libs 里调 `voice.set_main_globals(globals())` 显式传入（主脚本与 REPL 共享同一 dict，`exec` 新定义的 `voiceWhen*` 会进入该 dict，后台扫描即可看到）。
-- 收到下行指令 → `_dispatch` 调注册的回调。**固件无任何内置动作**（2026-08-19 起已移除 `_ACTIONS`/`auto_move`），命令来了要么触发用户事件函数、要么什么都不做，动作全由用户编程。
+- 收到下行指令 → `_dispatch` 写最新值槽 → `micropython.schedule(_drain)` 在**主 VM 线程**调注册的回调；命令和角度各只保留最新值，新命令覆盖旧命令，角度事件只执行最新一次。**固件无任何内置动作**（2026-08-19 起已移除 `_ACTIONS`/`auto_move`），命令来了要么触发用户事件函数、要么什么都不做，动作全由用户编程。
 
 > ⚠ 下拉 **value 必须与 `_EVT_FUNCS` 后缀一致**（`Fwd` → `def voiceWhenFwd()`），`_EVT_FUNCS` 才能映射到命令码；value 拼错或与后缀不匹配会注册不上。加新指令不用新增积木，只需在 `voiceMenu` 加一项 + l10n 加显示文本。
 

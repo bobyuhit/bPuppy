@@ -38,7 +38,7 @@ out = wait_prompt(5)
 print(out.decode('utf-8', errors='replace'))
 
 # 3) 测试事件转发: 注册回调 + 手动 _dispatch(0x30) (不动狗, 只验证信号路径)
-s.write(b'voice.on_cmd(0x30, lambda: print("EVT 0x30 fired")); voice._dispatch(0x30)\r\n')
+s.write(b'import time; voice.on_cmd(0x30, lambda: print("EVT 0x30 fired")); voice._dispatch(0x30); time.sleep_ms(50)\r\n')
 out = wait_prompt(5)
 print(out.decode('utf-8', errors='replace'))
 

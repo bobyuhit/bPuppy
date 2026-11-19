@@ -59,15 +59,20 @@ KittenBlock「语音」组事件积木:
     例外只有一个: 0x3F「播报电压」有内置动作 (见文件头原则 + _say_batt_pct),
     voiceWhenVolt 事件**照常**能注册 —— 两者会同时生效。
 
+    ⚠ 回调在**主 VM 线程**执行; _pump 只负责读串口和解析.
+       命令事件只保留最新一条 (新命令覆盖旧命令); 角度事件只保留最新一次,
+       SoundAngle 变量每帧更新. 已经开始的回调不会中断, 返回后再执行最新命令.
+
     声音角度做成**事件 + 变量**两件套 (用户要求):
       事件「当收到 [声音角度] 指令」→ def voiceWhenSoundDir()
       变量「(声音角度)」          → voice.SoundAngle
-    ⚠ 声源持续存在时模块会**连发**角度帧, 所以这个事件会连续触发 ——
-      要"一有声音就响应"用事件, 要"持续跟随声源"轮询 SoundAngle 变量。
+    ⚠ 角度事件只执行最新一次; 要"持续跟随声源"轮询 SoundAngle 变量。
+    ⚠ `VOICE RX` / `VOICE ANGLE` 高频日志默认关闭; 需要时 `voice.DEBUG = True`。
 """
 
 import time
 import _thread
+import micropython
 import bpuppy_uart
 
 # ---- 串口 ----
@@ -223,14 +228,38 @@ def _scan_events():
             if fn is not None and callable(fn) and fn not in _handlers.get(cmd, []):
                 on_cmd(cmd, fn)
                 print("voice: event 0x%02x -> %s" % (cmd, fname))
-    except Exception:
-        pass
+    except Exception as e:
+        _log_err("scan", e)
 
 # ================================================================
 # 后台轮询线程
 # ================================================================
 
 _buf = b''
+
+# ---- 命令/角度最新值槽 + 主线程分发 ----
+# 不做 FIFO: 命令和角度各只保留最新值; 新值直接覆盖旧值.
+_cmd_latest = None
+_angle_latest = None
+_sched_pending = False
+_pump_alive = False
+_pump_gen = 0
+_backlog_warned = False
+_draining = False
+
+_cmd_writes = 0
+_cmd_runs = 0
+_angle_writes = 0
+_angle_runs = 0
+_err_count = 0
+
+DEBUG = False
+
+def _log_err(where, e):
+    global _err_count
+    _err_count += 1
+    if _err_count <= 3 or (_err_count % 100) == 0:
+        print("voice: %s error #%d: %s" % (where, _err_count, e))
 
 def _parse():
     """按结构切帧。**收不够 4 字节就原样留着等下一轮, 绝不猜。**
@@ -262,22 +291,34 @@ def _parse():
     if len(_buf) > 64:
         _buf = _buf[-3:]        # 3 = 最长可能的残帧前缀 (4 字节帧差 1 字节)
 
-def _pump():
-    global _buf
-    while _started:
-        try:
-            _scan_events()          # 注册 KittenBlock 事件积木函数 (voiceWhen*)
-            if bpuppy_uart.any():
-                data = bpuppy_uart.read(64)
-                if data:
-                    # 调试: 打印本次收到的原始字节 (可能是半帧 —— 拼起来才判定),
-                    # 保留原有的 VOICE RX 日志格式便于对照实测。
-                    print("VOICE RX: %s" % data.hex())
-                    _buf += data
-            _parse()
-        except Exception:
-            pass
-        time.sleep_ms(20)
+def _pump(gen):
+    global _buf, _pump_alive, _backlog_warned
+    try:
+        while _started and gen == _pump_gen:
+            try:
+                _scan_events()          # 注册 KittenBlock 事件积木函数 (voiceWhen*)
+                n = bpuppy_uart.any()
+                if n:
+                    if n > 384:
+                        if not _backlog_warned:
+                            print("voice: RX backlog %d bytes (parser delayed)" % n)
+                            _backlog_warned = True
+                    elif n <= 64:
+                        _backlog_warned = False
+                    data = bpuppy_uart.read(64)
+                    if data:
+                        if DEBUG:
+                            print("VOICE RX: %s" % data.hex())
+                        _buf += data
+                _parse()
+                if _cmd_latest is not None or _angle_latest is not None:
+                    _schedule_drain()
+            except Exception as e:
+                _log_err("pump", e)
+            time.sleep_ms(20)
+    finally:
+        if gen == _pump_gen:
+            _pump_alive = False
 
 def _say_batt_pct():
     """内置: 收到「播报电压」(0x3F) → 给 CI-33T 发「播报数字」报电量百分比。
@@ -299,37 +340,118 @@ def _say_batt_pct():
     except Exception as e:
         print("voice: 播报电压失败: %s" % e)
 
-def _dispatch(cmd, param=0):
-    """转发事件信号给用户回调, 固件自身不做任何动作 —— 唯一例外见 _say_batt_pct。
-
-    param 目前只有角度帧用。CMD_SOUND_DIR 时**先存变量再触发事件** ——
-    顺序很重要: 用户事件函数体里读 voice.SoundAngle 得读到本次的值。
-    存变量这一步不依赖有没有注册回调, 所以「(声音角度)」积木单独用也能读到值。
-
-    回调签名保持 fn() 不变 —— 角度靠变量带出去, 不给 14 条既有回调加参数。
-    """
-    global SoundAngle
-    if cmd == CMD_SOUND_DIR:
-        SoundAngle = param
-    if cmd == CMD_VOLT:
-        # ★ 全模块唯一的内置动作 (见文件头原则)。**无条件**执行 —— 放在事件
-        #   派发之前: 没注册 voiceWhenVolt 时也要播报 (空板说"播报电压"得有反应);
-        #   注册了则固件播报 + 用户动作都会跑 (用户已知并接受, 见文件头)。
-        _say_batt_pct()
+def _run_handlers(cmd, param=0):
+    """执行某个事件的全部回调; 只在主线程 drain 里调用。"""
     handlers = _handlers.get(cmd)
     if not handlers:
         return
     if cmd == CMD_SOUND_DIR:
-        # 角度单独一行: 0x100 不在线上, 打成 "VOICE CMD: 0x100" 会让人对着协议表找不到。
-        # 也便于日志里区分"运动指令"和"声源角度"(角度是连发的, 别把 VOICE CMD 淹了)。
-        print("VOICE ANGLE: %d -> event" % param)
+        if DEBUG:
+            print("VOICE ANGLE: %d -> event" % param)
     else:
         print("VOICE CMD: 0x%02x -> event" % cmd)
-    for fn in handlers:
+    for fn in tuple(handlers):
         try:
             fn()
         except Exception as e:
-            print("voice: event 0x%02x error: %s" % (cmd, e))
+            _log_err("event 0x%02x" % cmd, e)
+
+def _schedule_drain():
+    global _sched_pending
+    # 回调正在执行时不再排新的 drain; 新事件留在槽里, 由外层 _drain 的 finally 重排.
+    if _draining:
+        return
+    if _sched_pending:
+        return
+    _sched_pending = True
+    try:
+        micropython.schedule(_drain, 0)
+    except Exception as e:
+        _sched_pending = False
+        _log_err("schedule", e)
+
+def _drain(arg=None):
+    """主 VM 线程执行: 命令优先, 角度只取最新; 一次最多一命令 + 一角度。
+
+    ★ 防重入: 用户回调里的 time.sleep_ms() 会触发 mp_handle_pending(),
+    可能在同一主线程上再次执行已经排队的 _drain。若不加守卫, 旧回调还没返回,
+    新命令就会在本回调的栈上再执行一层。这里用 _draining 直接返回, 由外层
+    drain 的 finally 在回调结束后重新调度。
+    """
+    global _sched_pending, _cmd_latest, _angle_latest, _cmd_runs, _angle_runs, SoundAngle
+    global _draining
+    if _draining:
+        _sched_pending = False
+        return
+    _sched_pending = False
+    if not _started:
+        return
+    _draining = True
+    try:
+        if _cmd_latest is not None:
+            cmd, param = _cmd_latest
+            _cmd_latest = None
+            _cmd_runs += 1
+            _run_handlers(cmd, param)
+            if not _started:
+                return
+            if _cmd_latest is not None:
+                # 执行期间来了更新的命令: 先再调度, 角度让路.
+                _schedule_drain()
+                return
+        if _angle_latest is not None:
+            angle = _angle_latest
+            _angle_latest = None
+            _angle_runs += 1
+            SoundAngle = angle
+            _run_handlers(CMD_SOUND_DIR, angle)
+    except Exception as e:
+        _log_err("drain", e)
+    finally:
+        _draining = False
+        if _started and (_cmd_latest is not None or _angle_latest is not None):
+            _schedule_drain()
+
+def _drain_uart():
+    try:
+        for _ in range(16):
+            if not bpuppy_uart.any():
+                break
+            bpuppy_uart.read(64)
+    except Exception as e:
+        _log_err("uart drain", e)
+
+def stats():
+    """诊断计数 (自启动以来累计)。"""
+    return {
+        'cmd_writes': _cmd_writes,
+        'cmd_runs': _cmd_runs,
+        'cmd_skipped': _cmd_writes - _cmd_runs,
+        'angle_writes': _angle_writes,
+        'angle_runs': _angle_runs,
+        'angle_skipped': _angle_writes - _angle_runs,
+        'errors': _err_count,
+    }
+
+def _dispatch(cmd, param=0):
+    """接收一个已解码事件: 写最新值槽并调度主线程 drain, 不直接调用户回调。
+
+    CMD_SOUND_DIR 立即更新 SoundAngle (变量始终最新), 角度事件只保留最新一次。
+    命令事件写命令槽; 新命令覆盖旧命令。0x3F 的内置电量播报仍在解析线程立即执行。
+    已经开始的回调不会中断; 它返回后由 _drain 执行最新的命令。
+    """
+    global SoundAngle, _cmd_latest, _angle_latest, _cmd_writes, _angle_writes
+    if cmd == CMD_SOUND_DIR:
+        SoundAngle = param
+        _angle_latest = param
+        _angle_writes += 1
+    else:
+        if cmd == CMD_VOLT:
+            # 全模块唯一的内置动作: 立即播报, 不因命令槽被覆盖而丢.
+            _say_batt_pct()
+        _cmd_latest = (cmd, param)
+        _cmd_writes += 1
+    _schedule_drain()
 
 # ================================================================
 # 对外接口
@@ -367,18 +489,55 @@ def play(name):
 
 def start():
     """启动 UART2(9600) + 后台轮询线程 (幂等)"""
-    global _started
+    global _started, _pump_alive, _pump_gen, _buf
+    global _cmd_latest, _angle_latest, _sched_pending, _backlog_warned
     if _started:
         return
-    bpuppy_uart.init(UART_NUM, UART_TX, UART_RX, BAUD)
+    t0 = time.ticks_ms()
+    while _pump_alive and time.ticks_diff(time.ticks_ms(), t0) < 100:
+        time.sleep_ms(10)
+    if _pump_alive:
+        print("voice: previous pump still running; start refused")
+        return
+    try:
+        bpuppy_uart.init(UART_NUM, UART_TX, UART_RX, BAUD)
+    except Exception as e:
+        _log_err("uart init", e)
+        return
+    _drain_uart()       # 丢掉停止期间积压的旧字节
+    _buf = b''
+    _cmd_latest = None
+    _angle_latest = None
+    _sched_pending = False
+    _backlog_warned = False
+    _pump_gen += 1
     _started = True
-    _thread.start_new_thread(_pump, ())
+    _pump_alive = True
+    try:
+        _thread.start_new_thread(_pump, (_pump_gen,))
+    except Exception as e:
+        _started = False
+        _pump_alive = False
+        _log_err("thread start", e)
+        return
     print("voice: CI-33T ready  UART2 %d baud  (AA 55 <cmd> <param> 55 AA)" % BAUD)
 
 def stop():
     """停止后台轮询线程 (下次 start 可重启)"""
-    global _started
+    global _started, _buf, _cmd_latest, _angle_latest, _sched_pending, _backlog_warned
+    if not _started:
+        return
     _started = False
+    t0 = time.ticks_ms()
+    while _pump_alive and time.ticks_diff(time.ticks_ms(), t0) < 100:
+        time.sleep_ms(10)
+    _drain_uart()
+    _buf = b''
+    _cmd_latest = None
+    _angle_latest = None
+    _sched_pending = False
+    _backlog_warned = False
+    print("voice: stopped")
 
 
 start()   # 上电默认: import 即启动

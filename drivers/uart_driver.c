@@ -190,8 +190,10 @@ STATIC MP_DEFINE_CONST_FUN_OBJ_1(mp_uart_send_obj, mp_uart_send);
 
 STATIC mp_obj_t mp_uart_read(mp_obj_t len_obj) {
     int max_len = mp_obj_get_int(len_obj);
+    if (max_len <= 0) return mp_const_empty_bytes;
     if (max_len > 1024) max_len = 1024;
-    uint8_t buf[1024];
+    // 按实际请求长度分配, 避免 voice 线程读 64 字节也在 5KB 栈上占 1KB。
+    uint8_t buf[max_len];
     int n = uart_comm_read(buf, max_len);
     return mp_obj_new_bytes(buf, n);
 }
