@@ -72,6 +72,17 @@ Steps:
 3. Select the files in the left-hand file list and click **`Upload →`**.
 4. Make sure the files have arrived in the device VFS file list on the right.
 ![Example image](https://raw.githubusercontent.com/bobyuhit/bPuppy/master/docs/PIC/18.en.png)
+
+> **Tip: what each `.py` does and whether to upload it**
+>
+> | File | Purpose | Recommendation |
+> |---|---|---|
+> | `main.py` | Voice command response program | **Recommended for first setup** |
+> | `pwm_ext_on.py` | Enable extension servos at power-on (`EXT1/EXT2/EXT3`; only `EXT2` by default) | Upload as needed |
+> | `camera_on.py` | Automatically start WiFi web remote control and video streaming at power-on (uses more power) | **Recommended for first setup** |
+> | `batt.py` | Battery voltage calibration tool | Upload as needed |
+> | `huskylens.py` | HuskyLens vision module debugging / target-following program | Not recommended |
+
 5. Unplug the USB data cable from the robot dog.
 
 ---
