@@ -254,7 +254,7 @@ FreeRTOS:          ESP-IDF v5.1.2
 | `docs/新板上电操作指南.md` | 新板从零到能用：烧固件 → 传文件 → 标定 → 验收 |
 | `PCB/硬件连接.md` | 引脚分配、外设接线、供电 |
 | `docs/README.md` | 面向人的文档索引 |
-| `docs/error.md` | 不许改的设计 & 未解决的问题 |
+| `error.md` | 不许改的设计 & 未解决的问题 |
 
 ---
 
@@ -871,7 +871,7 @@ python tools/capture.py COM3   # 端口换成实际值 (设备管理器查看)
 （0~10 范围检查，含 NaN 护栏）。
 
 > 历史：`speed` 曾是本函数第 1 参、`lift` 曾住在一个单独的 `motion_set_lift()` 里。两个函数互相拿
-> 对方的**当前值**校验，产生顺序耦合（`docs/error.md` §2.2 #7）；`lift` 并入本函数后该耦合消失，
+> 对方的**当前值**校验，产生顺序耦合（`error.md` §2.2 #7）；`lift` 并入本函数后该耦合消失，
 > `motion_set_lift` 与 `motion_check_params` 一并删除。
 >
 > ⚠ 读写的**参数顺序不一致**：`get_params()` 返回

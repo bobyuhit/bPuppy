@@ -915,7 +915,7 @@ _ok = _ok or voice.say(*voice.SND_YING) or False   # 失败嘤嘤叫 (顶格单�
    填 -70 静默变成 +70，不嘤不报错，文档承诺的"给负数会被拒"落空。）
 3. **没有顺序耦合了**（2026-09-27 起）：`set_params(步长, 抬脚, 站高)` 三个值一起判、一起写，
    它们之间不存在"谁用谁的旧值"的问题 —— 原来那个 `set_lift → params → 读回 → 补一次` 的三段式
-   补丁就是为它打的，已随 `set_lift` 一起删掉。详见 `docs/error.md` §2.2 #7。
+   补丁就是为它打的，已随 `set_lift` 一起删掉。详见 `error.md` §2.2 #7。
 4. **`_ok` 直接来自固件返回值**（2026-09-27 二轮改版）：`set_params` / `set_speed` / `set_turn`
    现在把 C 侧的 `bool` 透传到 MicroPython，所以**不再需要 `get_params()` 读回比对**，
    也没有取整容差误判。结果写进 `_ok`（`boolean` 积木「设置成功？」读它）+ 失败

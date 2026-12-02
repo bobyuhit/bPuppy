@@ -118,6 +118,7 @@ https://raw.githubusercontent.com/bobyuhit/bPuppy/master/bpuppy-kittenblock.zip
 | [wifi-remote.en.md](wifi-remote.en.md) | Users who want to **remote-control the robot dog from a phone / PC** — video streaming + web remote control |
 | [kittenblock-guide.en.md](kittenblock-guide.en.md) | **Graphical programming** users — how to use each block, and how to tell when a parameter gets rejected |
 | [micropython-guide.en.md](micropython-guide.en.md) | Users who **control the robot dog with MicroPython** — all the MicroPython APIs, the REPL, and uploading .py files to run |
+| [语音编程指南.md](语音编程指南.md) | **Voice module (CI-33T)** users — flash module firmware, edit command words, voice event programming, protocol tables (Chinese) |
 | [getting-started.en.md](getting-started.en.md) | **The first thing to do with a new board** — flash firmware → upload files → calibrate → verify |
 
 ## Tool Downloads
