@@ -41,7 +41,7 @@ https://raw.githubusercontent.com/bobyuhit/bPuppy/master/bpuppy-kittenblock.zip
 | [wifi设备遥控指南.md](wifi设备遥控指南.md) | **用手机/电脑遥控机器狗**的用户 —— 图传 + 网页遥控器 |
 | [kittenblock图形化编程指南.md](kittenblock图形化编程指南.md) | **图形化编程**用户 —— 每个积木怎么用、参数被拒了怎么知道 |
 | [micropython编程指南.md](micropython编程指南.md) | **使用 MicroPython 控制机器狗**的用户 —— 所有 MicroPython 接口、REPL、传 .py 上去跑 |
-| [语音编程指南.md](语音编程指南.md) | **语音模块（CI-33T）**用户 / 开发者 —— 烧模块固件、改语音词、语音事件编程、协议列表 |
+| [语音编程指南.md](语音编程指南.md) | **语音功能需求者** —— 烧模块固件、改语音词、语音事件编程、协议列表 |
 | [新板上电操作指南.md](新板上电操作指南.md) | **新板第一件事** —— 烧固件 → 传文件 → 标定 → 验收 |
 
 ## 工具下载
